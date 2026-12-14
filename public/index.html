@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#262421">
+<title>Chess vs Gemini</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="app">
+  <section class="stage">
+    <div class="player top" id="oppCard">
+      <div class="avatar ai">✦</div>
+      <div class="meta">
+        <div class="name">Gemini <span class="badge" id="engineBadge">AI</span></div>
+        <div class="captured" id="capTop"></div>
+      </div>
+      <div class="bubble" id="bubble"></div>
+    </div>
+
+    <div class="board-wrap">
+      <div class="board" id="board">
+        <div class="layer" id="squares"></div>
+        <div class="layer" id="pieces"></div>
+        <div class="promo" id="promo" hidden></div>
+        <div class="overlay" id="overlay" hidden>
+          <div class="card">
+            <div class="big" id="ovTitle"></div>
+            <div class="sub" id="ovSub"></div>
+            <button id="ovNew" class="primary">Play again</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="player bottom" id="meCard">
+      <div class="avatar me">♞</div>
+      <div class="meta">
+        <div class="name">You</div>
+        <div class="captured" id="capBottom"></div>
+      </div>
+      <div class="status" id="status">Your move</div>
+    </div>
+  </section>
+
+  <aside class="panel">
+    <h1>Chess <span>vs</span> Gemini</h1>
+
+    <div class="row">
+      <label>Play as
+        <select id="side">
+          <option value="w">White</option>
+          <option value="b">Black</option>
+          <option value="r">Random</option>
+        </select>
+      </label>
+      <label>Level
+        <select id="level">
+          <option value="easy">Easy</option>
+          <option value="medium" selected>Medium</option>
+          <option value="hard">Hard</option>
+          <option value="master">Master</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="row buttons">
+      <button id="newBtn" class="primary">New game</button>
+      <button id="undoBtn">Undo</button>
+      <button id="flipBtn">Flip</button>
+      <button id="soundBtn" title="Sound">🔊</button>
+    </div>
+
+    <div class="moves-title">Moves</div>
+    <ol class="moves" id="moves"></ol>
+  </aside>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
