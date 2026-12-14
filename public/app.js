@@ -1,4 +1,5 @@
 import { Chess } from "./chess.js";
+import { analyzeGame } from "./analysis.js";
 
 const FILES = "abcdefgh";
 const GLYPH = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
@@ -8,7 +9,7 @@ const $ = (s) => document.querySelector(s);
 
 const boardEl = $("#board"), sqLayer = $("#squares"), pcLayer = $("#pieces");
 const game = new Chess();
-const S = { human: "w", flipped: false, busy: false, over: false, selected: null, level: "medium", sound: true, token: 0, last: null };
+const S = { human: "w", flipped: false, busy: false, over: false, selected: null, level: "medium", sound: true, token: 0, last: null, review: null, analyzing: false, ann: null, runId: 0 };
 const pieceEls = new Map(); // square -> element
 const sqEls = new Map();    // square -> element
 let drag = null;
@@ -98,12 +99,19 @@ function refresh() {
     for (const row of game.board()) for (const p of row) if (p && p.type === "k" && p.color === game.turn()) sqEls.get(p.square).classList.add("check");
   }
 }
+const MARK = { best: "", good: "", inaccuracy: "?!", mistake: "?", blunder: "??" };
+function moveSpan(i, h) {
+  const a = S.ann && S.ann.plies[i];
+  const mk = a ? (a.cls === "best" && a.gap != null && a.gap >= 150 ? "!" : MARK[a.cls]) : "";
+  const cur = S.review !== null ? S.review === i : i === h.length - 1;
+  return `<span class="m${cur ? " cur" : ""}${a ? " ann" : ""}" data-ply="${i}">${h[i]}${mk ? `<span class="q c-${a.cls === "best" ? "best" : a.cls}">${mk}</span>` : ""}</span>`;
+}
 function renderMoves() {
   const h = game.history(); const ol = $("#moves"); ol.innerHTML = "";
   for (let i = 0; i < h.length; i += 2) {
-    ol.insertAdjacentHTML("beforeend", `<li style="display:contents"><span class="n">${i / 2 + 1}.</span><span class="m${i === h.length - 1 ? " cur" : ""}">${h[i]}</span><span class="m${i + 1 === h.length - 1 ? " cur" : ""}">${h[i + 1] || ""}</span></li>`);
+    ol.insertAdjacentHTML("beforeend", `<li style="display:contents"><span class="n">${i / 2 + 1}.</span>${moveSpan(i, h)}${i + 1 < h.length ? moveSpan(i + 1, h) : "<span></span>"}</li>`);
   }
-  ol.scrollTop = ol.scrollHeight;
+  if (S.review === null) ol.scrollTop = ol.scrollHeight;
 }
 function renderCaptured() {
   const taken = { w: [], b: [] }; // pieces captured BY color
@@ -149,7 +157,7 @@ const sfx = {
 /* ---------- moving ---------- */
 function commit(from, to, promotion) {
   const m = game.move({ from, to, promotion });
-  S.selected = null; S.last = m;
+  S.selected = null; S.last = m; resetAnalysis();
   applyVisual(m);
   if (game.isCheckmate() || game.isGameOver()) sfx.end(); else if (game.inCheck()) sfx.check(); else if (m.captured) sfx.capture(); else sfx.move();
   updateUI();
@@ -190,7 +198,7 @@ async function tryMove(from, to) {
   commit(from, to, promo);
   return true;
 }
-const canMove = () => !S.over && !S.busy && game.turn() === S.human;
+const canMove = () => !S.over && !S.busy && !S.analyzing && S.review === null && game.turn() === S.human;
 
 /* ---------- input (click + drag) ---------- */
 boardEl.addEventListener("pointerdown", async (e) => {
@@ -302,7 +310,7 @@ async function aiTurn() {
 
 /* ---------- controls ---------- */
 function newGame() {
-  S.token++; game.reset(); S.over = false; S.busy = false; S.selected = null; S.last = null; drag = null;
+  S.token++; resetAnalysis(); showTab("moves"); game.reset(); S.over = false; S.busy = false; S.selected = null; S.last = null; drag = null;
   const sel = $("#side").value; S.human = sel === "r" ? (Math.random() < 0.5 ? "w" : "b") : sel;
   S.level = $("#level").value; S.flipped = S.human === "b";
   $("#overlay").hidden = true; $("#promo").hidden = true; say(""); $(".avatar.ai").classList.remove("thinking");
@@ -313,15 +321,115 @@ $("#newBtn").onclick = newGame; $("#ovNew").onclick = newGame;
 $("#level").onchange = () => { S.level = $("#level").value; };
 $("#undoBtn").onclick = () => {
   if (S.busy && game.turn() === S.human) return;
-  S.token++; S.busy = false; $(".avatar.ai").classList.remove("thinking"); $("#overlay").hidden = true;
+  if (S.analyzing) return;
+  S.token++; resetAnalysis(); S.busy = false; $(".avatar.ai").classList.remove("thinking"); $("#overlay").hidden = true;
   const n = game.turn() === S.human ? 2 : 1; // undo my last move (and the reply)
   for (let i = 0; i < n; i++) game.undo();
   S.over = false; S.selected = null; const h = game.history({ verbose: true }); S.last = h.length ? h[h.length - 1] : null;
   renderAll(); updateUI(); say("");
   if (game.turn() !== S.human) aiTurn();
 };
-$("#flipBtn").onclick = () => { S.flipped = !S.flipped; buildSquares(); pieceEls.forEach((el, sq) => place(el, sq)); refresh(); };
+$("#flipBtn").onclick = () => { S.flipped = !S.flipped; buildSquares(); pieceEls.forEach((el, sq) => place(el, sq)); if (S.review !== null) reviewPly(S.review); else refresh(); };
 $("#soundBtn").onclick = (e) => { S.sound = !S.sound; e.target.textContent = S.sound ? "🔊" : "🔇"; };
+
+
+/* ---------- post-game analysis (Stockfish in the browser) ---------- */
+const CATS = [["best", "Best"], ["good", "Good"], ["inaccuracy", "Inaccuracies"], ["mistake", "Mistakes"], ["blunder", "Blunders"]];
+const arrowsEl = $("#arrows");
+function drawArrow(from, to, color) {
+  const a = xy(from), b = xy(to), x1 = a.x + .5, y1 = a.y + .5, x2 = b.x + .5, y2 = b.y + .5;
+  const len = Math.hypot(x2 - x1, y2 - y1), ux = (x2 - x1) / len, uy = (y2 - y1) / len, head = .34;
+  const ex = x2 - ux * head, ey = y2 - uy * head, px = -uy, py = ux;
+  arrowsEl.insertAdjacentHTML("beforeend",
+    `<line x1="${x1}" y1="${y1}" x2="${ex}" y2="${ey}" stroke="${color}" stroke-width=".16" stroke-linecap="round" opacity=".88"/>` +
+    `<polygon points="${x2 - ux * .04},${y2 - uy * .04} ${ex + px * .22},${ey + py * .22} ${ex - px * .22},${ey - py * .22}" fill="${color}" opacity=".9"/>`);
+}
+const CLS_COLOR = { best: "#6bbf3a", good: "#a3c78d", inaccuracy: "#f7c631", mistake: "#e58f2a", blunder: "#ca3431" };
+function renderFen(fen) {
+  pcLayer.innerHTML = ""; pieceEls.clear();
+  new Chess(fen).board().forEach((row, i) => row.forEach((p, j) => { if (p) makePiece(p.type, p.color, FILES[j] + (8 - i)); }));
+}
+function reviewPly(i) {
+  const p = S.ann.plies[i]; S.review = i; S.selected = null;
+  renderFen(p.fenBefore);
+  sqEls.forEach((e) => e.classList.remove("last", "sel", "check", "hint", "cap", "drop"));
+  sqEls.get(p.from).classList.add("last"); sqEls.get(p.to).classList.add("last");
+  arrowsEl.innerHTML = "";
+  if (p.best && !p.isBest) drawArrow(p.best.slice(0, 2), p.best.slice(2, 4), CLS_COLOR.best);
+  drawArrow(p.from, p.to, p.isBest ? CLS_COLOR.best : CLS_COLOR[p.cls]);
+  showTab("an"); renderAnalysis(); renderMoves(); setStatus("Reviewing move " + p.num);
+}
+function exitReview() {
+  S.review = null; arrowsEl.innerHTML = "";
+  renderAll(); updateUI(); renderAnalysis();
+}
+function resetAnalysis() {
+  S.runId++; S.analyzing = false; S.ann = null; S.review = null; arrowsEl.innerHTML = "";
+  renderAnalysis();
+}
+function showTab(t) {
+  const an = t === "an";
+  $("#moves").hidden = an; $("#analysis").hidden = !an;
+  $("#tabMoves").classList.toggle("on", !an); $("#tabAn").classList.toggle("on", an);
+}
+const label = (p) => `${p.num}${p.color === "w" ? "." : "…"} ${p.san}`;
+const pawns = (cp) => (cp / 100).toFixed(1);
+function renderAnalysis(prog = 0) {
+  const el = $("#analysis");
+  if (S.analyzing) { el.innerHTML = `<h3>Analyzing…</h3><div class="prog"><i style="width:${Math.round(prog * 100)}%"></i></div><div class="empty">Stockfish is checking every move. This takes a few seconds.</div>`; return; }
+  if (!S.ann) { el.innerHTML = `<div class="empty">Play some moves, then tap “Analyze game” to see your best moves, your worst moves, and better moves you could have played.</div>`; return; }
+  const { plies, summary } = S.ann, me = S.human, ai = me === "w" ? "b" : "w";
+  const mine = plies.filter((p) => p.color === me);
+  const worst = mine.filter((p) => p.loss > 100).sort((a, b) => b.loss - a.loss).slice(0, 3);
+  const best = mine.filter((p) => p.cls === "best" && p.gap != null && p.gap >= 100).sort((a, b) => b.gap - a.gap).slice(0, 3);
+  const could = mine.filter((p) => (p.cls === "inaccuracy" || p.cls === "mistake") && !worst.includes(p));
+  const item = (p, text) => `<button class="item${S.review === p.ply ? " on" : ""}" data-ply="${p.ply}"><b>${label(p)}</b><span class="tag c-${p.cls}">${MARK[p.cls] || "!"}</span><small>${text}</small></button>`;
+  const better = (p) => p.bestSan ? `Better: <b class="good">${p.bestSan}</b> · you lost about ${pawns(p.loss)} pawns` : `You lost about ${pawns(p.loss)} pawns`;
+  let h = "";
+  if (S.review !== null) {
+    const p = plies[S.review];
+    h += `<div class="review"><b>${label(p)}</b> — ${p.isBest ? "this was the best move." : `${p.cls}. Green arrow: best move${p.bestSan ? " (" + p.bestSan + ")" : ""}. Colored arrow: the move played.`}<br><button id="exitReview" class="primary">Back to game</button></div>`;
+  }
+  h += `<h3>Summary</h3><div class="sum"><span></span><span class="hd">You</span><span class="hd">Gemini</span>
+    <span>Accuracy</span><span class="acc">${summary[me].accuracy.toFixed(0)}%</span><span class="acc">${summary[ai].accuracy.toFixed(0)}%</span>` +
+    CATS.map(([k, n]) => `<span><i class="dot c-${k}"></i>${n}</span><span class="hd">${summary[me].counts[k]}</span><span class="hd">${summary[ai].counts[k]}</span>`).join("") + `</div>`;
+  h += `<h3>Evaluation (tap to review)</h3>${graphSvg(plies)}`;
+  h += `<h3>Your best moves</h3>` + (best.length ? best.map((p) => item(p, `Only move that kept your advantage (next best was ${pawns(p.gap)} pawns worse)`)).join("") : `<div class="empty">No standout moves this game.</div>`);
+  h += `<h3>Your worst moves</h3>` + (worst.length ? worst.map((p) => item(p, better(p))).join("") : `<div class="empty">No big mistakes. Nice!</div>`);
+  h += `<h3>Could be better</h3>` + (could.length ? could.map((p) => item(p, better(p))).join("") : `<div class="empty">Nothing else to improve.</div>`);
+  el.innerHTML = h;
+}
+function graphSvg(plies) {
+  const n = plies.length, W = 300, H = 70, ys = (v) => H / 2 - (Math.max(-600, Math.min(600, v)) / 600) * (H / 2 - 3);
+  const xs = (i) => (n === 1 ? W / 2 : (i / (n - 1)) * W);
+  const pts = plies.map((p, i) => `${xs(i).toFixed(1)},${ys(p.evalWhite).toFixed(1)}`);
+  const area = `0,${H / 2} ${pts.join(" ")} ${xs(n - 1)},${H / 2}`;
+  const cur = S.review !== null ? `<line x1="${xs(S.review)}" x2="${xs(S.review)}" y1="0" y2="${H}" stroke="#81b64c" stroke-width="1.5"/>` : "";
+  return `<svg class="graph" id="graph" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><rect width="${W}" height="${H / 2}" fill="#3a3a38"/><polygon points="${area}" fill="#e8e8e0" opacity=".9"/><polyline points="${pts.join(" ")}" fill="none" stroke="#fff" stroke-width="1"/><line x1="0" x2="${W}" y1="${H / 2}" y2="${H / 2}" stroke="#888" stroke-width=".6"/>${cur}</svg>`;
+}
+async function runAnalysis() {
+  if (S.analyzing || S.busy) return;
+  const hist = game.history({ verbose: true });
+  if (hist.length < 2) { showTab("an"); $("#analysis").innerHTML = `<div class="empty">Play at least one full move each, then analyze.</div>`; return; }
+  const id = ++S.runId; S.analyzing = true; S.ann = null; S.review = null; arrowsEl.innerHTML = "";
+  $("#overlay").hidden = true; showTab("an"); renderAnalysis(0);
+  let res = null, err = null;
+  try { res = await analyzeGame(hist, { depth: 11, onProgress: (p) => { if (S.runId === id) renderAnalysis(p); }, shouldStop: () => S.runId !== id }); }
+  catch (e) { err = e; console.error(e); }
+  if (S.runId !== id) return;
+  S.analyzing = false;
+  if (err || !res) { $("#analysis").innerHTML = `<div class="empty">Couldn't start the analysis engine in this browser. Please try again, or use a recent Chrome, Safari or Firefox.</div>`; return; }
+  S.ann = res; renderMoves(); renderAnalysis();
+}
+$("#analyzeBtn").onclick = runAnalysis; $("#ovAnalyze").onclick = runAnalysis;
+$("#tabMoves").onclick = () => showTab("moves"); $("#tabAn").onclick = () => showTab("an");
+$("#moves").addEventListener("click", (e) => { const m = e.target.closest(".m.ann"); if (m && S.ann) reviewPly(+m.dataset.ply); });
+$("#analysis").addEventListener("click", (e) => {
+  if (e.target.closest("#exitReview")) return exitReview();
+  const it = e.target.closest(".item"); if (it) return reviewPly(+it.dataset.ply);
+  const g = e.target.closest("#graph");
+  if (g && S.ann) { const r = g.getBoundingClientRect(), n = S.ann.plies.length; reviewPly(Math.max(0, Math.min(n - 1, Math.round(((e.clientX - r.left) / r.width) * (n - 1))))); }
+});
 
 // Tell the player up front whether Gemini is configured.
 fetch("/api/health").then((r) => r.json()).then((h) => { if (!h.gemini) { const b = $("#engineBadge"); b.textContent = "no API key"; b.classList.add("fallback"); } }).catch(() => {});

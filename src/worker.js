@@ -20,24 +20,6 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    if (url.pathname === "/api/health" && url.searchParams.has("test")) {
-      // Temporary diagnostic: one tiny Gemini call, reports status only (never the key).
-      if (!env.GEMINI_API_KEY) return json({ gemini: false });
-      const model = (url.searchParams.get("model") || env.GEMINI_MODEL || "gemini-flash-latest").replace(/[^a-zA-Z0-9._-]/g, "");
-      const t0 = Date.now();
-      try {
-        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-          method: "POST",
-          headers: { "content-type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
-          body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "Reply with the word ok" }] }] }),
-          signal: AbortSignal.timeout(20000),
-        });
-        return json({ model, ms: Date.now() - t0, status: r.status, body: (await r.text()).slice(0, 400) });
-      } catch (e) {
-        return json({ model, fetch_error: String(e).slice(0, 200) });
-      }
-    }
-
     if (url.pathname === "/api/health") {
       return json({ ok: true, gemini: Boolean(env.GEMINI_API_KEY), model: env.GEMINI_MODEL || "gemini-flash-latest" });
     }

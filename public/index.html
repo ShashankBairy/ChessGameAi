@@ -23,11 +23,13 @@
       <div class="board" id="board">
         <div class="layer" id="squares"></div>
         <div class="layer" id="pieces"></div>
+        <svg class="layer" id="arrows" viewBox="0 0 8 8"></svg>
         <div class="promo" id="promo" hidden></div>
         <div class="overlay" id="overlay" hidden>
           <div class="card">
             <div class="big" id="ovTitle"></div>
             <div class="sub" id="ovSub"></div>
+            <button id="ovAnalyze">📊 Analyze game</button>
             <button id="ovNew" class="primary">Play again</button>
           </div>
         </div>
@@ -70,10 +72,12 @@
       <button id="undoBtn">Undo</button>
       <button id="flipBtn">Flip</button>
       <button id="soundBtn" title="Sound">🔊</button>
+      <button id="analyzeBtn" class="wide">📊 Analyze game</button>
     </div>
 
-    <div class="moves-title">Moves</div>
+    <div class="tabs"><button id="tabMoves" class="tab on">Moves</button><button id="tabAn" class="tab">Analysis</button></div>
     <ol class="moves" id="moves"></ol>
+    <div class="analysis" id="analysis" hidden></div>
   </aside>
 </main>
 <script type="module" src="app.js"></script>
